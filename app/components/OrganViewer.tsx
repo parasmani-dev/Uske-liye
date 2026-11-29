@@ -2,12 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-  Box,
-  CircleDashed,
   Layers3,
   Maximize2,
   RotateCcw,
-  ScanLine,
   Search,
   Check,
   Crosshair,
@@ -23,10 +20,10 @@ type Props = {
   t: UiDictionary;
   autoRotate: boolean;
   onAutoRotate: (enabled: boolean) => void;
-  compare: boolean;
-  onCompare: () => void;
   quizActive: boolean;
   onQuizExit: () => void;
+  compact?: boolean;
+  suspended?: boolean;
 };
 
 /** Fisher–Yates. The quiz asks for every structure once, in a fresh order. */
@@ -46,7 +43,7 @@ type PickRef = { current: (hotspot: Hotspot) => void };
  * organ, so switching specimens restarts it without a resetting effect.
  */
 function LabelQuiz({
-  hotspots, t, pickRef, flash, screenY, onExit,
+  hotspots, t, pickRef, flash, screenY, onExit, textOnly = false,
 }: {
   hotspots: Hotspot[];
   t: UiDictionary;
@@ -54,23 +51,33 @@ function LabelQuiz({
   flash: (id: string, correct: boolean) => void;
   screenY: (id: string) => number | null;
   onExit: () => void;
+  textOnly?: boolean;
 }) {
+  const answerTimer = useRef<number | null>(null);
+  const summaryRef = useRef<HTMLDivElement>(null);
+  const promptRef = useRef<HTMLDivElement>(null);
   const [seed, setSeed] = useState(0);
   const [step, setStep] = useState(0);
   const [score, setScore] = useState(0);
   const [answer, setAnswer] = useState<{ correct: boolean; picked: string; target: string; atTop: boolean } | null>(null);
   const [results, setResults] = useState<boolean[]>([]);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- seed starts a fresh round on retry.
   const order = useMemo(() => shuffle(hotspots), [hotspots, seed]);
   const target = order[step];
   const finished = step >= order.length;
+
+  useEffect(() => {
+    if (finished) summaryRef.current?.focus({ preventScroll: true });
+  }, [finished]);
+
+  useEffect(() => { promptRef.current?.focus({ preventScroll: true }); }, [seed]);
 
   // Refreshed after every render so the viewer's long-lived callback always
   // sees the current question. Writing a ref in an effect is safe; writing one
   // during render is not.
   useEffect(() => {
     pickRef.current = (hotspot) => {
-      if (!target || answer) return;   // ignore extra clicks while feedback shows
+      if (!target || answerTimer.current !== null) return;
       const correct = hotspot.id === target.id;
       flash(hotspot.id, correct);
       // A miss also marks where the answer actually was — otherwise the learner
@@ -82,12 +89,18 @@ function LabelQuiz({
       setAnswer({ correct, picked: hotspot.label, target: target.label, atTop: (revealed ?? 0) > 0.55 });
       setResults((list) => [...list, correct]);
       if (correct) setScore((value) => value + 1);
-      window.setTimeout(() => {
+      answerTimer.current = window.setTimeout(() => {
+        answerTimer.current = null;
         setAnswer(null);
         setStep((value) => value + 1);
       }, correct ? 1200 : 2400);   // a miss carries more to read
     };
   });
+
+  useEffect(() => () => {
+    if (answerTimer.current !== null) window.clearTimeout(answerTimer.current);
+    pickRef.current = () => {};
+  }, [pickRef]);
 
   const retry = () => {
     setStep(0);
@@ -100,10 +113,10 @@ function LabelQuiz({
   return (
     <>
       {target && (
-        <div className="quiz-bar" role="status" aria-live="polite">
+        <div ref={promptRef} className="quiz-bar" role="status" aria-live="polite" tabIndex={-1}>
           <div className="quiz-prompt">
             <em>{t.quiz.find}</em>
-            <strong>{target.label}</strong>
+            <strong key={target.id}>{target.label}</strong>
           </div>
           <div className="quiz-meta">
             <span className="quiz-progress">{format(t.quiz.progress, { current: String(step + 1), total: String(order.length) })}</span>
@@ -115,10 +128,21 @@ function LabelQuiz({
                 />
               ))}
             </ol>
-            <small>{t.quiz.hint}</small>
+            {!textOnly && <small>{t.quiz.hint}</small>}
           </div>
           <button type="button" onClick={onExit} aria-label={t.quiz.exit}><X size={16} /></button>
         </div>
+      )}
+
+      {target && (
+        <details className="quiz-text-options" open={textOnly || undefined}>
+          <summary>{t.quiz.textOptions}</summary>
+          {hotspots.map((hotspot) => (
+            <button key={hotspot.id} type="button" aria-disabled={Boolean(answer)} onClick={() => pickRef.current(hotspot)}>
+              {hotspot.detail}
+            </button>
+          ))}
+        </details>
       )}
 
       {answer && (
@@ -139,7 +163,7 @@ function LabelQuiz({
       )}
 
       {finished && (
-        <div className="quiz-summary" role="dialog" aria-modal="true">
+        <div ref={summaryRef} className="quiz-summary" tabIndex={-1} role="region" aria-label={t.quiz.done}>
           <span className="modal-icon">{score === order.length ? "★" : "✓"}</span>
           <h2>{t.quiz.done}</h2>
           <p>{format(t.quiz.score, { score: String(score), total: String(order.length) })}</p>
@@ -162,37 +186,23 @@ function useAuthoringFlag() {
   );
 }
 
-export function OrganViewer({ organ, t, autoRotate, onAutoRotate, compare, onCompare, quizActive, onQuizExit }: Props) {
+export function OrganViewer({ organ, t, autoRotate, onAutoRotate, quizActive, onQuizExit, compact = false, suspended = false }: Props) {
   const mountRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<AnatomyViewer | null>(null);
-  const organRef = useRef(organ);
-  const autoRotateRef = useRef(autoRotate);
-  const canvasLabelRef = useRef(t.viewer.canvas);
+  const [viewer, setViewer] = useState<AnatomyViewer | null>(null);
   const [selected, setSelected] = useState<Hotspot | null>(null);
   const [loading, setLoading] = useState(true);
   const [progress, setProgress] = useState(0);
   const [slowLoad, setSlowLoad] = useState(false);
-  const [activeTool, setActiveTool] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [layers, setLayers] = useState(false);
 
-  // Opt-in coordinate probe for placing hotspots — not a user-facing feature.
-  const authoring = useAuthoringFlag();
-  const authoringRef = useRef(authoring);
+  const authoring = useAuthoringFlag() && !compact;
   const [authorPoint, setAuthorPoint] = useState<{ x: number; y: number; z: number } | null>(null);
   const [copied, setCopied] = useState(false);
-
-  // The viewer captures its callbacks once, so live handlers go through refs.
   const pickRef = useRef<(hotspot: Hotspot) => void>(() => {});
-  const authorRef = useRef<(point: { x: number; y: number; z: number }) => void>(() => {});
-  useEffect(() => {
-    authorRef.current = setAuthorPoint;
-  }, []);
-  useEffect(() => {
-    authoringRef.current = authoring;
-  }, [authoring]);
 
-  // A typical organ is ready well inside a second — flashing a loading panel for
-  // that reads as jank. It only appears if the fetch is genuinely slow; the flag
-  // is cleared by onLoading when the next load starts.
   useEffect(() => {
     if (!loading) return;
     const timer = window.setTimeout(() => setSlowLoad(true), 900);
@@ -200,65 +210,75 @@ export function OrganViewer({ organ, t, autoRotate, onAutoRotate, compare, onCom
   }, [loading]);
 
   useEffect(() => {
-    organRef.current = organ;
-  }, [organ]);
-
-  useEffect(() => {
-    autoRotateRef.current = autoRotate;
-  }, [autoRotate]);
-
-  useEffect(() => {
-    canvasLabelRef.current = t.viewer.canvas;
-    viewerRef.current?.setCanvasLabel(t.viewer.canvas);
-  }, [t.viewer.canvas]);
-
-  useEffect(() => {
     let cancelled = false;
-    let viewer: AnatomyViewer | null = null;
+    let instance: AnatomyViewer | null = null;
+    const mount = mountRef.current;
+    if (!mount) return;
+    const fail = () => {
+      if (cancelled) return;
+      setFailed(true);
+      setLoading(false);
+      setSlowLoad(false);
+    };
+    const start = () => {
+      void import("../lib/three/viewer").then(({ AnatomyViewer: Viewer }) => {
+        if (cancelled) return;
+        instance = new Viewer(mount, {
+          onSelect: setSelected,
+          onLoading: (isLoading, value) => {
+            setLoading(isLoading);
+            setProgress(value);
+            setFailed(false);
+            if (!isLoading) setSlowLoad(false);
+          },
+          onError: fail,
+          onPick: (hotspot) => pickRef.current(hotspot),
+          onAuthorPoint: setAuthorPoint,
+        });
+        viewerRef.current = instance;
+        setViewer(instance);
+      }).catch(fail);
+    };
 
-    void import("../lib/three/viewer").then(({ AnatomyViewer: Viewer }) => {
-      if (cancelled || !mountRef.current) return;
-      viewer = new Viewer(mountRef.current, {
-        onSelect: setSelected,
-        onLoading: (isLoading, value) => {
-          setLoading(isLoading);
-          setProgress(value);
-          if (isLoading) setSlowLoad(false);
-        },
-        onPick: (hotspot) => pickRef.current(hotspot),
-        onAuthorPoint: (point) => authorRef.current(point),
-      });
-      viewerRef.current = viewer;
-      viewer.setCanvasLabel(canvasLabelRef.current);
-      viewer.setAutoRotate(autoRotateRef.current);
-      viewer.setAuthoring(authoringRef.current);
-      const current = organRef.current;
-      viewer.setOrgan(current.model, current.hotspots, current.accent).catch(() => {
-        setLoading(false);
-        setProgress(0);
-      });
-    });
+    // A comparison column may start below the mobile viewport.
+    let observer: IntersectionObserver | undefined;
+    if (compact && typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(([entry]) => {
+        if (cancelled || !entry.isIntersecting || !observer) return;
+        observer.disconnect();
+        observer = undefined;
+        start();
+      }, { rootMargin: "120px" });
+      observer.observe(mount);
+    } else {
+      start();
+    }
 
     return () => {
       cancelled = true;
+      observer?.disconnect();
       viewerRef.current = null;
-      viewer?.dispose();
+      instance?.dispose();
     };
-  }, []);
+  }, [attempt, compact]);
 
+  useEffect(() => viewer?.setCanvasLabel(t.viewer.canvas), [viewer, t.viewer.canvas]);
+  useEffect(() => viewer?.setAuthoring(authoring), [viewer, authoring]);
+  useEffect(() => viewer?.setQuizMode(quizActive), [viewer, quizActive]);
+  useEffect(() => viewer?.setAutoRotate(autoRotate && !quizActive), [viewer, autoRotate, quizActive]);
+  useEffect(() => viewer?.setSuspended(suspended), [viewer, suspended]);
   useEffect(() => {
-    viewerRef.current?.setOrgan(organ.model, organ.hotspots, organ.accent).catch(() => {
-      setLoading(false);
-      setProgress(0);
-    });
-  }, [organ]);
+    if (viewer) void viewer.setOrgan(organ.model, compact ? [] : organ.hotspots, organ.accent);
+  }, [viewer, organ, compact]);
 
-  // A spinning specimen makes "click the mitral valve" a game of chance, so the
-  // quiz holds the model still and restores the user's setting on exit.
-  useEffect(() => viewerRef.current?.setAutoRotate(autoRotate && !quizActive), [autoRotate, quizActive]);
-  useEffect(() => viewerRef.current?.setQuizMode(quizActive), [quizActive]);
-  useEffect(() => viewerRef.current?.setAuthoring(authoring), [authoring]);
-
+  const retry = () => {
+    setFailed(false);
+    setLoading(true);
+    setProgress(0);
+    setLayers(false);
+    setViewer(null);
+    setAttempt((value) => value + 1);
+  };
 
   // The viewer drives the callout's position directly, so a spinning model
   // never costs a React render.
@@ -268,28 +288,24 @@ export function OrganViewer({ organ, t, autoRotate, onAutoRotate, compare, onCom
 
   const handleTool = (tool: string) => {
     const viewer = viewerRef.current;
-    if (!viewer) return;
     if (tool === "rotate") onAutoRotate(!autoRotate);
+    if (!viewer) return;
     if (tool === "zoom") viewer.zoom(-1);
-    if (tool === "isolate") setActiveTool(viewer.toggleIsolate() ? tool : null);
-    if (tool === "section") setActiveTool(viewer.toggleCrossSection() ? tool : null);
-    if (tool === "layers") setActiveTool(viewer.toggleLayers() ? tool : null);
-    if (tool === "compare") onCompare();
+    if (tool === "layers") setLayers(viewer.toggleLayers());
     if (tool === "reset") {
       viewer.reset();
-      setActiveTool(null);
+      setLayers(false);
     }
   };
 
   const tools = [
     { id: "rotate", label: t.tools.rotate, icon: RotateCcw },
     { id: "zoom", label: t.tools.zoom, icon: Search },
-    { id: "isolate", label: t.tools.isolate, icon: CircleDashed },
-    { id: "section", label: t.tools.section, icon: ScanLine },
     { id: "layers", label: t.tools.layers, icon: Layers3 },
-    { id: "compare", label: t.tools.compare, icon: Box },
     { id: "reset", label: t.tools.reset, icon: RotateCcw },
   ];
+
+  const pressed = (id: string) => id === "rotate" ? autoRotate && !quizActive : id === "layers" && layers;
 
   return (
     <section className="viewer-shell" aria-label={format(t.viewer.title, { organ: organ.name })}>
@@ -301,10 +317,12 @@ export function OrganViewer({ organ, t, autoRotate, onAutoRotate, compare, onCom
           <button
             key={id}
             type="button"
-            className={`tool-button ${(activeTool === id || (id === "compare" && compare)) ? "active" : ""}`}
+            className={`tool-button ${pressed(id) ? "active" : ""}`}
             onClick={() => handleTool(id)}
-            aria-pressed={activeTool === id || (id === "compare" && compare)}
+            aria-pressed={id === "zoom" || id === "reset" ? undefined : Boolean(pressed(id))}
+            disabled={!viewer || (id === "rotate" && quizActive)}
             title={label}
+            aria-label={label}
           >
             <Icon size={19} strokeWidth={1.65} />
             <span>{label}</span>
@@ -312,7 +330,7 @@ export function OrganViewer({ organ, t, autoRotate, onAutoRotate, compare, onCom
         ))}
       </div>
 
-      {!quizActive && (
+      {!quizActive && !compact && (
       <aside className="tip-note" aria-label={t.viewer.tip}>
         <span><Sparkles size={15} /> {t.viewer.tip}</span>
         <p>{t.viewer.tipDrag}<br />{t.viewer.tipScroll}<br />{t.viewer.tipClick}</p>
@@ -332,13 +350,13 @@ export function OrganViewer({ organ, t, autoRotate, onAutoRotate, compare, onCom
       )}
 
       {/* Screen-reader equivalent of the dots, which live in the canvas. */}
-      <ul className="hotspot-index" aria-label={t.viewer.structures}>
+      {!quizActive && !compact && <ul className="hotspot-index" aria-label={t.viewer.structures}>
         {organ.hotspots.map((hotspot) => (
           <li key={hotspot.id}>{hotspot.label}: {hotspot.detail}</li>
         ))}
-      </ul>
+      </ul>}
 
-      {quizActive && (
+      {quizActive && !loading && (
         <LabelQuiz
           key={organ.id}
           hotspots={organ.hotspots}
@@ -347,6 +365,7 @@ export function OrganViewer({ organ, t, autoRotate, onAutoRotate, compare, onCom
           flash={(id, correct) => viewerRef.current?.flash(id, correct)}
           screenY={(id) => viewerRef.current?.hotspotScreenY(id) ?? null}
           onExit={onQuizExit}
+          textOnly={failed}
         />
       )}
 
@@ -373,6 +392,14 @@ export function OrganViewer({ organ, t, autoRotate, onAutoRotate, compare, onCom
         </div>
       )}
 
+      {failed && (
+        <div className="model-loader" role="status">
+          <img src={`/anatomy/${organ.id}/organ.webp`} alt="" width={112} height={112} />
+          <strong>{t.viewer.unavailable}</strong>
+          {!quizActive && <button className="lesson-button" type="button" onClick={retry}>{t.quiz.retry}</button>}
+        </div>
+      )}
+
       {loading && slowLoad && (
         <div className="model-loader" role="status" aria-live="polite">
           <div className="loader-orbit"><Maximize2 size={20} /></div>
@@ -381,17 +408,12 @@ export function OrganViewer({ organ, t, autoRotate, onAutoRotate, compare, onCom
         </div>
       )}
 
-      {!quizActive && (
+      {!quizActive && !compact && (
       <button className="auto-rotate" type="button" onClick={() => onAutoRotate(!autoRotate)} aria-pressed={autoRotate}>
         <RotateCcw size={14} /> {t.viewer.autoRotate}
         <span className={`switch ${autoRotate ? "on" : ""}`}><i /></span>
       </button>
       )}
-
-      <div className="view-caption">
-        <span>{t.viewer.caption}</span>
-        <strong>{organ.scientificName}</strong>
-      </div>
     </section>
   );
 }

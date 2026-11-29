@@ -98,13 +98,19 @@ function ringTexture() {
  * test, so nothing has to raycast the mesh while the model spins.
  */
 export class HotspotLayer {
+  private meshes: THREE.Mesh[] = [];
+  private surfaceAnchors = new WeakMap<THREE.Group, { targets: string; points: THREE.Vector3[] }>();
+  private raycaster = new THREE.Raycaster();
+  private ndc = new THREE.Vector2();
   private markers: Marker[] = [];
   private ring = ringTexture();
   private group = new THREE.Group();
   private pixelScale = 0.021;
   private time = 0;
   private selectedAt = -PULSE_SECONDS;
+  private hoveredAt = -PULSE_SECONDS;
   private lastSelectedId: string | null = null;
+  private lastHoveredId: string | null = null;
   /** Quiz answer feedback. Holds more than one dot so a wrong answer can mark
    *  the miss in red *and* the real answer in green at the same time. */
   private flashes = new Map<string, { correct: boolean; until: number }>();
@@ -130,7 +136,14 @@ export class HotspotLayer {
     this.clear();
     if (!hotspots.length) return;
 
-    const anchors = snapToSurface(hotspots, pivot, meshes);
+    this.meshes = meshes;
+    const targets = hotspots.map(({ position }) => position.join(",")).join(";");
+    let anchors = this.surfaceAnchors.get(pivot);
+    if (anchors?.targets !== targets) {
+      anchors = { targets, points: snapToSurface(hotspots, pivot, meshes) };
+      this.surfaceAnchors.set(pivot, anchors);
+    }
+    const points = anchors.points;
     hotspots.forEach((hotspot, index) => {
       const dot = new THREE.Sprite(
         new THREE.SpriteMaterial({
@@ -147,7 +160,7 @@ export class HotspotLayer {
           polygonOffsetUnits: -12,
         }),
       );
-      dot.position.copy(anchors[index]);
+      dot.position.copy(points[index]);
       dot.renderOrder = 11;
 
       const pulse = new THREE.Sprite(
@@ -162,11 +175,11 @@ export class HotspotLayer {
           toneMapped: false,
         }),
       );
-      pulse.position.copy(anchors[index]);
+      pulse.position.copy(points[index]);
       pulse.renderOrder = 10;
 
       this.group.add(pulse, dot);
-      this.markers.push({ hotspot, dot, pulse, anchor: anchors[index].clone(), opacity: 0, emphasis: 0 });
+      this.markers.push({ hotspot, dot, pulse, anchor: points[index].clone(), opacity: 0, emphasis: 0 });
     });
 
     this.group.position.set(0, 0, 0);
@@ -215,7 +228,11 @@ export class HotspotLayer {
       this.lastSelectedId = selectedId;
       this.selectedAt = this.time;
     }
-    const beating = this.time - this.selectedAt < PULSE_SECONDS;
+    if (hoveredId !== this.lastHoveredId) {
+      this.lastHoveredId = hoveredId;
+      this.hoveredAt = this.time;
+    }
+    const ease = 1 - Math.exp(-delta * 12);
 
     let settled = true;
     for (const marker of this.markers) {
@@ -236,7 +253,6 @@ export class HotspotLayer {
 
       const active = marker.hotspot.id === selectedId || marker.hotspot.id === hoveredId;
       const emphasisTarget = active ? 1 : 0;
-      const ease = 1 - Math.exp(-delta * 12);
 
       if (Math.abs(target - marker.opacity) > 0.002) settled = false;
       if (Math.abs(emphasisTarget - marker.emphasis) > 0.002) settled = false;
@@ -259,7 +275,9 @@ export class HotspotLayer {
       } else if (marker.emphasis > 0.01) {
         marker.pulse.material.color.set(marker.hotspot.color);
         marker.pulse.visible = true;
-        if (beating || marker.hotspot.id === hoveredId) {
+        const beating = (marker.hotspot.id === selectedId && this.time - this.selectedAt < PULSE_SECONDS)
+          || (marker.hotspot.id === hoveredId && this.time - this.hoveredAt < PULSE_SECONDS);
+        if (beating) {
           const beat = (this.time * 0.75) % 1;
           marker.pulse.material.opacity = marker.emphasis * marker.opacity * (1 - beat) * 0.85;
           marker.pulse.scale.setScalar(this.pixelScale * (1.15 + beat * 1.5));
@@ -277,18 +295,24 @@ export class HotspotLayer {
     return settled;
   }
 
-  /** Screen-space picking: six projections, no mesh raycast. */
-  pick(x: number, y: number, camera: THREE.Camera, width: number, height: number, radius = 24) {
+  /** Project markers first, then test visibility only for nearby candidates. */
+  pick(x: number, y: number, camera: THREE.PerspectiveCamera, width: number, height: number) {
+    const radius = 24;
     let best: Marker | null = null;
     let bestDistance = radius;
     for (const marker of this.markers) {
       if (marker.opacity < 0.35) continue;
-      marker.dot.getWorldPosition(this.projected).project(camera as THREE.PerspectiveCamera);
-      if (this.projected.z > 1) continue;
+      marker.dot.getWorldPosition(this.world);
+      this.projected.copy(this.world).project(camera);
+      if (Math.abs(this.projected.z) > 1) continue;
       const px = (this.projected.x * 0.5 + 0.5) * width;
       const py = (-this.projected.y * 0.5 + 0.5) * height;
       const distance = Math.hypot(px - x, py - y);
       if (distance < bestDistance) {
+        this.ndc.set(this.projected.x, this.projected.y);
+        this.raycaster.setFromCamera(this.ndc, camera);
+        this.raycaster.far = this.world.distanceTo(camera.position) - 0.015;
+        if (this.raycaster.intersectObjects(this.meshes, false).length > 0) continue;
         bestDistance = distance;
         best = marker;
       }
@@ -314,6 +338,8 @@ export class HotspotLayer {
       marker.pulse.material.dispose();
     });
     this.markers = [];
+    this.meshes = [];
+    this.flashes.clear();
     this.group.clear();
     this.group.removeFromParent();
   }
@@ -326,7 +352,7 @@ export class HotspotLayer {
 
 /** Cones, tightest first, used to keep a dot on the side of the organ the
  *  anatomy data actually points at. The last one accepts anything. */
-const DIRECTION_CONES = [0.94, 0.82, 0.6, -1.1];
+const DIRECTION_CONES = [0.94, 0.82, 0.6];
 
 type Candidate = { distance: number; mesh: THREE.Mesh; index: number; point: THREE.Vector3 };
 
@@ -342,7 +368,7 @@ type Candidate = { distance: number; mesh: THREE.Mesh; index: number; point: THR
 function snapToSurface(hotspots: Hotspot[], pivot: THREE.Group, meshes: THREE.Mesh[]) {
   const targets = hotspots.map((hotspot) => new THREE.Vector3(...hotspot.position));
   const directions = targets.map((target) => target.clone().normalize());
-  const tiers: (Candidate | null)[][] = hotspots.map(() => DIRECTION_CONES.map(() => null));
+  const tiers: (Candidate | null)[][] = hotspots.map(() => Array(DIRECTION_CONES.length + 1).fill(null));
   if (!meshes.length) return targets;
 
   pivot.updateWorldMatrix(true, true);
@@ -361,18 +387,18 @@ function snapToSurface(hotspots: Hotspot[], pivot: THREE.Group, meshes: THREE.Me
       for (let h = 0; h < targets.length; h += 1) {
         const distance = vertex.distanceToSquared(targets[h]);
         const cosine = radius > 1e-5 ? vertex.dot(directions[h]) / radius : 1;
-        for (let t = 0; t < DIRECTION_CONES.length; t += 1) {
-          if (cosine < DIRECTION_CONES[t]) continue;
-          const best = tiers[h][t];
-          if (best && best.distance <= distance) continue;
-          if (best) {
-            best.distance = distance;
-            best.mesh = mesh;
-            best.index = i;
-            best.point.copy(vertex);
-          } else {
-            tiers[h][t] = { distance, mesh, index: i, point: vertex.clone() };
-          }
+        // Only the tightest cone with any candidates can win.
+        let tier = 0;
+        while (tier < DIRECTION_CONES.length && cosine < DIRECTION_CONES[tier]) tier += 1;
+        const best = tiers[h][tier];
+        if (best && best.distance <= distance) continue;
+        if (best) {
+          best.distance = distance;
+          best.mesh = mesh;
+          best.index = i;
+          best.point.copy(vertex);
+        } else {
+          tiers[h][tier] = { distance, mesh, index: i, point: vertex.clone() };
         }
       }
     }

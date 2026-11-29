@@ -1,0 +1,311 @@
+:where(.atlas-dialog, .navigation-page-detail) {
+  --resource-ink: #3d2c3c;
+  --resource-text: #59463f;
+  --resource-muted: #755c53;
+  --resource-wine: #613851;
+  --resource-coral: #ab5146;
+  --resource-line: #e6d6c9;
+  --resource-card: #fffaf3;
+  --resource-selected: #f5e7ef;
+}
+
+html:has(.atlas-dialog[open]) {
+  overflow: hidden;
+  overscroll-behavior: none;
+  scrollbar-gutter: stable;
+}
+
+.atlas-dialog::backdrop {
+  background: rgb(43 26 40 / 46%);
+  backdrop-filter: blur(5px);
+}
+
+.atlas-dialog .learning-modal {
+  border-color: var(--resource-line);
+  background: #fffcf7;
+  color: var(--resource-ink);
+  box-shadow: 0 26px 80px rgb(40 23 35 / 31%), 0 6px 20px rgb(46 30 29 / 12%);
+  animation: none;
+}
+
+.atlas-dialog .learning-modal-header {
+  gap: 16px;
+  padding-block: var(--modal-padding) clamp(14px, 3vw, 20px);
+  border-color: var(--resource-line);
+  background: linear-gradient(110deg, color-mix(in srgb, var(--specimen-accent, #c76a5e) 14%, #fff8ef), #fcf4eb 62%, #f5eaf0);
+}
+
+.atlas-dialog[data-resource="animation"] { width: min(calc(100% - 24px), 780px); }
+
+.atlas-dialog .learning-modal-header p {
+  margin-block-end: 6px;
+  color: var(--resource-coral);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: .025em;
+}
+
+.atlas-dialog .learning-modal-header h2 {
+  color: var(--resource-ink);
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+.atlas-dialog .modal-close {
+  width: 44px;
+  height: 44px;
+  border-color: #d9c4cc;
+  background: #fffaf7;
+  color: var(--resource-wine);
+}
+
+.atlas-dialog .modal-close:hover {
+  border-color: #b898ad;
+  background: var(--resource-selected);
+}
+
+.atlas-dialog :where(button, canvas):focus-visible {
+  outline: 2px solid var(--focus-ring, #795b9b);
+  outline-offset: 2px;
+}
+
+.atlas-dialog .motion-model canvas:focus-visible {
+  outline-offset: -4px;
+}
+
+:is(.learning-modal-content, .navigation-page-detail) .resource-summary {
+  max-inline-size: 64ch;
+  color: var(--resource-text);
+  font-size: clamp(15px, 2vw, 17px);
+  line-height: 1.65;
+}
+
+:is(.learning-modal-content, .navigation-page-detail) .resource-heading {
+  margin-block: clamp(17px, 3vw, 24px) 9px;
+  color: var(--resource-ink);
+  font: 650 clamp(17px, 2.5vw, 21px)/1.3 var(--font-serif), serif;
+}
+
+:is(.learning-modal-content, .navigation-page-detail) .resource-split {
+  gap: clamp(16px, 4vw, 30px);
+}
+
+:is(.learning-modal-content, .navigation-page-detail) .modal-figure {
+  border: 1px solid var(--resource-line);
+  background: #f9ede0;
+  box-shadow: 0 7px 18px rgb(76 46 44 / 8%);
+}
+
+:is(.learning-modal-content, .navigation-page-detail) .resource-list {
+  gap: 9px;
+}
+
+:is(.learning-modal-content, .navigation-page-detail) .resource-list > div {
+  padding: clamp(9px, 2vw, 14px);
+  border-color: var(--resource-line);
+  background: var(--resource-card);
+}
+
+:is(.learning-modal-content, .navigation-page-detail) .resource-list dt {
+  color: var(--resource-ink);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+:is(.learning-modal-content, .navigation-page-detail) .resource-list dd {
+  color: var(--resource-text);
+  font-size: 14px;
+  line-height: 1.58;
+}
+
+.atlas-dialog .organ-comparison {
+  overflow: hidden;
+  border: 1px solid var(--resource-line);
+  border-radius: 16px;
+}
+
+.atlas-dialog .organ-comparison-table {
+  font-size: clamp(13px, 2vw, 15px);
+  line-height: 1.5;
+}
+
+.atlas-dialog .organ-comparison-table thead {
+  background: #faeee4;
+  color: var(--resource-ink);
+}
+
+.atlas-dialog .organ-comparison-table tbody tr {
+  border-color: var(--resource-line);
+  background: #fffcf7;
+}
+
+.atlas-dialog .organ-comparison-table tbody tr:nth-child(even) {
+  background: var(--resource-card);
+}
+
+.atlas-dialog .organ-comparison-table tbody th {
+  color: var(--resource-ink);
+  font-weight: 700;
+}
+
+.atlas-dialog .organ-comparison-table tbody td {
+  color: var(--resource-text);
+}
+
+.atlas-dialog .organ-comparison-art {
+  width: min(100%, 152px);
+}
+
+.atlas-dialog .organ-animation {
+  grid-template-columns: minmax(0, 1fr);
+  gap: clamp(9px, 2vw, 14px);
+}
+
+.atlas-dialog .motion-stage {
+  width: 100%;
+  min-inline-size: 0;
+  border-color: var(--resource-line);
+  background:
+    radial-gradient(ellipse at 50% 42%, #fffdfa 8%, transparent 70%),
+    linear-gradient(140deg, #f5e7db, #faf0e5 55%, #f1e5ed);
+  box-shadow: inset 0 0 34px rgb(86 52 66 / 6%);
+}
+
+.atlas-dialog .motion-model-status {
+  color: var(--resource-ink);
+  text-align: center;
+}
+
+.atlas-dialog .motion-guide {
+  padding-inline: 2px;
+  color: var(--resource-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.atlas-dialog .motion-blood-key li::before {
+  flex: 0 0 8px;
+  border: 1px solid rgb(48 31 43 / 20%);
+}
+
+.atlas-dialog .motion-caption {
+  min-height: 5.7em;
+  padding: clamp(9px, 2vw, 13px);
+  border: 1px solid var(--resource-line);
+  border-inline-start: 3px solid #c76a5e;
+  border-radius: 10px;
+  background: #faf0e7;
+  color: var(--resource-text);
+  line-height: 1.55;
+}
+
+.atlas-dialog .motion-caption strong {
+  margin-block-end: 3px;
+  color: var(--resource-ink);
+  font-size: 16px;
+  line-height: 1.35;
+}
+
+.atlas-dialog .motion-steps {
+  gap: 7px;
+}
+
+.atlas-dialog :is(.motion-steps, .motion-controls, .motion-model-status) button {
+  min-height: 44px;
+  padding: 6px clamp(5px, 1.5vw, 12px);
+  border-color: var(--resource-line);
+  background: #fffbf6;
+  color: var(--resource-wine);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.atlas-dialog :is(.motion-steps, .motion-controls, .motion-model-status) button:not(:disabled):hover,
+.atlas-dialog :is(.motion-steps, .motion-controls) button[aria-pressed="true"] {
+  border-color: #b998ad;
+  background: var(--resource-selected);
+}
+
+.atlas-dialog .motion-steps button[aria-pressed="true"] {
+  box-shadow: inset 0 -2px 0 #9a6388;
+}
+
+.atlas-dialog .motion-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.atlas-dialog .motion-controls button svg {
+  flex: none;
+}
+
+.atlas-dialog .motion-controls .motion-play {
+  border-color: var(--resource-wine);
+  background: var(--resource-wine);
+  color: #fff9f3;
+}
+
+.atlas-dialog .motion-controls .motion-play:hover:not(:disabled) {
+  border-color: #4e2a42;
+  background: #4e2a42;
+}
+
+.atlas-dialog .motion-progress {
+  height: 5px;
+  background: #efe2dc;
+}
+
+.atlas-dialog .motion-progress span {
+  background: linear-gradient(90deg, #ad564c, var(--resource-wine));
+}
+
+@media (max-width: 540px) {
+  .atlas-dialog .learning-modal-header {
+    gap: 10px;
+  }
+
+  .atlas-dialog .motion-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .atlas-dialog[open] .learning-modal {
+    animation: atlas-resource-open 240ms var(--motion-ease, cubic-bezier(.2, .75, .25, 1)) both;
+  }
+
+  .atlas-dialog[open]::backdrop {
+    animation: atlas-backdrop-in 160ms ease-out both;
+  }
+
+  .atlas-dialog :is(.modal-close, .motion-steps button, .motion-controls button, .motion-model-status button) {
+    transition-property: background-color, border-color, color;
+    transition-duration: var(--motion-quick, 160ms);
+    transition-timing-function: ease-out;
+  }
+
+  @keyframes atlas-resource-open {
+    from { opacity: 0; transform: translateY(8px) scale(.99); }
+    to { opacity: 1; transform: none; }
+  }
+
+  @keyframes atlas-backdrop-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+}
+
+@media (forced-colors: active) {
+  .atlas-dialog :is(.motion-steps, .motion-controls) button[aria-pressed="true"] {
+    border-color: Highlight;
+    color: Highlight;
+  }
+
+  .atlas-dialog .motion-progress span {
+    background: Highlight;
+  }
+}

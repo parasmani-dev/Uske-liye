@@ -1,12 +1,15 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import gsap from "gsap";
+import { gsap } from "gsap";
 import type { Hotspot } from "../../i18n/merge";
 import { AnatomyAssetManager, type LoadedOrgan } from "./loaders";
 import { HotspotLayer } from "./hotspots";
+import type { OrganId } from "../anatomy-data";
+import type { OrganPerformance } from "./organ-motion";
 
 type ViewerCallbacks = {
   onLoading: (loading: boolean, progress: number) => void;
+  onError: () => void;
   onSelect: (hotspot: Hotspot | null) => void;
   /** Quiz mode: every dot press is reported, with no selection toggling. */
   onPick?: (hotspot: Hotspot) => void;
@@ -16,7 +19,6 @@ type ViewerCallbacks = {
 
 const DOT_PIXELS = 34;
 const CAMERA_FOV = 34;
-const DEPTH_PREPASS = "depth-prepass";
 const PLINTH_Y = -2.5;
 const PLINTH_TOP = PLINTH_Y + 0.17;
 /** Slightly above eye level, so the plinth reads as a disc the organ sits on
@@ -34,33 +36,30 @@ export class AnatomyViewer {
   private callbacks: ViewerCallbacks;
   private container: HTMLElement;
   private organ: LoadedOrgan | null = null;
+  private performance: OrganPerformance | null = null;
   private plinth!: THREE.Mesh;
   private contactShadow!: THREE.Mesh;
 
   private frame = 0;
-  private clock = new THREE.Clock();
+  private lastFrame: number | null = null;
   private resizeObserver: ResizeObserver;
   private intersectionObserver: IntersectionObserver;
-  private clipPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
-  /** Writes depth only — used to resolve a fading organ to one surface. */
-  private depthMaterial = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true, depthTest: true });
-  private crossSection = false;
-  private isolated = false;
 
   private width = 1;
   private height = 1;
   private isVisible = true;
-  private isPageVisible = true;
+  private isPageVisible = !document.hidden;
+  private suspended = false;
 
-  // Render-on-demand bookkeeping: the loop only draws when something moved.
+  // A stationary viewer has no animation frame queued.
   private dirty = true;
-  private busyUntil = 0;
   private loadRequest = 0;
 
   private basePixelRatio: number;
 
   private autoRotateWanted = true;
   private interactionUntil = 0;
+  private resumeRotationTimer: ReturnType<typeof setTimeout> | undefined;
   private selectedId: string | null = null;
   private hoveredId: string | null = null;
   private hoverProbe: { x: number; y: number } | null = null;
@@ -68,15 +67,19 @@ export class AnatomyViewer {
   private pointerStart = { x: 0, y: 0 };
   private dragged = false;
   private calloutEl: HTMLElement | null = null;
-  private fadeTween: gsap.core.Tween | null = null;
+  private outgoingAnimation: Promise<void> | null = null;
+  private outgoingTween: gsap.core.Tween | null = null;
+  private intro: gsap.core.Timeline | null = null;
+  private layers = false;
   private disposed = false;
   private quizMode = false;
   private authoring = false;
   private authorRaycaster = new THREE.Raycaster();
 
-  constructor(container: HTMLElement, callbacks: ViewerCallbacks) {
+  constructor(container: HTMLElement, callbacks: ViewerCallbacks, private readonly motionId?: OrganId) {
     this.container = container;
     this.callbacks = callbacks;
+    this.animate = this.animate.bind(this);
 
     const lowPower = window.matchMedia("(max-width: 780px)").matches || (navigator.hardwareConcurrency ?? 8) < 6;
     // Fixed, decided once. A dynamic controller used to live here and it was a
@@ -90,7 +93,6 @@ export class AnatomyViewer {
       antialias: !lowPower,
       alpha: true,
       powerPreference: "high-performance",
-      stencil: false,
       depth: true,
     });
     this.renderer.setPixelRatio(this.basePixelRatio);
@@ -100,32 +102,35 @@ export class AnatomyViewer {
     // Shadow mapping would render every organ twice per frame; a baked contact
     // shadow gives the same read for free.
     this.renderer.shadowMap.enabled = false;
-    this.renderer.localClippingEnabled = true;
     // Localised by the React layer via setCanvasLabel once the dictionary is known.
     this.renderer.domElement.setAttribute("aria-label", "Interactive 3D anatomy model");
     this.renderer.domElement.tabIndex = 0;
     container.appendChild(this.renderer.domElement);
 
-    this.camera.position.set(HOME_CAMERA.x, HOME_CAMERA.y, HOME_CAMERA.z);
+    this.camera.position.set(HOME_CAMERA.x, motionId ? 0.38 : HOME_CAMERA.y, motionId ? 9.2 : HOME_CAMERA.z);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.055;
     this.controls.enablePan = false;
     this.controls.minDistance = 4.8;
     this.controls.maxDistance = 12;
-    this.controls.autoRotate = true;
+    this.controls.autoRotate = this.autoRotateWanted = !motionId;
     this.controls.autoRotateSpeed = 0.65;
     this.controls.target.set(HOME_TARGET.x, HOME_TARGET.y, HOME_TARGET.z);
 
     this.assets = new AnatomyAssetManager(this.renderer);
     this.buildEnvironment();
+    if (motionId) {
+      this.plinth.visible = false;
+      this.contactShadow.visible = false;
+    }
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
     this.intersectionObserver = new IntersectionObserver(
       ([entry]) => {
         this.isVisible = entry.isIntersecting;
-        if (this.isVisible) this.dirty = true;
+        this.updateVisibility();
       },
       { rootMargin: "120px" },
     );
@@ -133,6 +138,7 @@ export class AnatomyViewer {
 
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     this.controls.addEventListener("start", this.onControlStart);
+    this.controls.addEventListener("change", this.onControlChange);
     const canvas = this.renderer.domElement;
     canvas.addEventListener("pointerdown", this.onPointerDown);
     canvas.addEventListener("pointermove", this.onPointerMove);
@@ -141,7 +147,6 @@ export class AnatomyViewer {
     canvas.addEventListener("keydown", this.onKeyDown);
 
     this.resize();
-    this.animate();
   }
 
   // ---------------------------------------------------------------- scene
@@ -240,74 +245,101 @@ export class AnatomyViewer {
 
   // ---------------------------------------------------------------- organs
 
-  prefetch(url: string) {
-    this.assets.prefetch(url);
-  }
-
   async setOrgan(modelUrl: string, hotspots: Hotspot[], accent: string) {
+    if (this.disposed) return;
     const request = ++this.loadRequest;
     this.select(null);
     this.callbacks.onLoading(true, 0);
 
     const outgoing = this.organ;
-    if (outgoing) {
-      // Switching mid-fade would otherwise leave the tween running and the
-      // depth proxies attached to a released organ.
-      this.fadeTween?.kill();
-      this.fadeTween = null;
-      this.setDepthPrepass(outgoing, false);
+    if (outgoing && !this.outgoingAnimation) {
+      this.performance?.dispose();
+      this.performance = null;
+      this.intro?.kill();
+      this.intro = null;
       this.hotspots.clear();
-      this.busy(0.8);
-      await gsap.to(outgoing.pivot.scale, {
-        x: 0.72, y: 0.72, z: 0.72,
-        duration: 0.34,
-        ease: "power2.in",
-        onUpdate: () => (this.dirty = true),
+      this.outgoingAnimation = new Promise<void>((resolve) => {
+        const finish = () => {
+          this.outgoingAnimation = null;
+          this.outgoingTween = null;
+          if (!this.disposed) {
+            this.assets.release(outgoing);
+            this.organ = null;
+            this.invalidate();
+          }
+          resolve();
+        };
+        this.outgoingTween = gsap.to(outgoing.pivot.scale, {
+          x: 0.72, y: 0.72, z: 0.72,
+          duration: 0.34,
+          ease: "power2.in",
+          onUpdate: () => this.invalidate(),
+          onComplete: finish,
+          onInterrupt: finish,
+        });
       });
-      this.assets.release(outgoing);
-      this.organ = null;
-      this.dirty = true;
     }
-
-    this.tween(this.camera.position, { z: 9.2, duration: 0.42, ease: "power2.inOut" });
+    // Coalesce replacements in the same turn and fetch during the exit tween.
+    await Promise.resolve();
+    if (request !== this.loadRequest || this.disposed) return;
 
     let organ: LoadedOrgan;
+    let motion: typeof import("./organ-motion") | undefined;
     try {
-      organ = await this.assets.load(modelUrl, (progress) => {
-        if (request === this.loadRequest) this.callbacks.onLoading(true, progress);
-      });
-    } catch (error) {
-      if (request === this.loadRequest) this.callbacks.onLoading(false, 0);
-      throw error;
+      [organ, motion] = await Promise.all([
+        this.assets.load(modelUrl, (progress) => {
+          if (request === this.loadRequest) this.callbacks.onLoading(true, progress);
+        }),
+        this.motionId ? import("./organ-motion") : undefined,
+        this.outgoingAnimation,
+      ]);
+    } catch {
+      if (request === this.loadRequest && !this.disposed) this.callbacks.onError();
+      return;
     }
     if (request !== this.loadRequest || this.disposed) return;
 
+    this.assets.activate(organ);
     this.organ = organ;
     organ.pivot.scale.setScalar(1);
     organ.pivot.position.set(0, 0, 0);
     this.scene.add(organ.pivot);
     organ.pivot.updateWorldMatrix(true, true);
 
-    // Anchor the dots while the organ is still invisible, then play the intro.
-    this.hotspots.attach(organ.pivot, hotspots, organ.meshes);
-    this.hotspots.setPixelSize(DOT_PIXELS, this.height, CAMERA_FOV);
-    if (this.crossSection) this.applyClipping(true);
-
     const glow = this.scene.getObjectByName("organ-glow") as THREE.PointLight | undefined;
     glow?.color.set(accent);
 
+    if (this.motionId && motion) {
+      this.performance = new motion.OrganPerformance(this.motionId, organ);
+      this.seekMotion(0, 0);
+      this.callbacks.onLoading(false, 1);
+      return;
+    }
+
+    // The organ stays opaque during the entrance, so it only needs one draw.
+    this.hotspots.attach(organ.pivot, hotspots, organ.meshes);
+    this.hotspots.setPixelSize(DOT_PIXELS, this.height, CAMERA_FOV);
+    this.applyLayers();
+
     organ.pivot.scale.setScalar(0.58);
     organ.pivot.position.z = -1.3;
-    this.busy(1.4);
-    this.fade(organ, 1, 0.72);
     // The organ is on screen from here on, so the load is over as far as the UI
     // is concerned — the intro animation should play in the open, not behind a
     // loading panel.
     this.callbacks.onLoading(false, 1);
-    gsap.timeline({ onUpdate: () => (this.dirty = true) })
+    this.intro = gsap.timeline({ onUpdate: () => this.invalidate() })
       .to(organ.pivot.scale, { x: 1, y: 1, z: 1, duration: 0.9, ease: "back.out(1.25)" }, 0)
-      .to(organ.pivot.position, { z: 0, duration: 0.85, ease: "power3.out" }, 0)
-      .to(this.camera.position, { z: 8.2, duration: 0.9, ease: "power2.out" }, 0.08);
+      .to(organ.pivot.position, { z: 0, duration: 0.85, ease: "power3.out" }, 0);
+  }
+
+  seekMotion(stage: number, seconds: number) {
+    this.performance?.seek(stage, seconds);
+    this.invalidate();
+  }
+
+  showInternalMotion(visible: boolean) {
+    this.performance?.showInternalPaths(visible);
+    this.invalidate();
   }
 
   private materials(organ: LoadedOrgan) {
@@ -319,132 +351,92 @@ export class AnatomyViewer {
     return list;
   }
 
-  /**
-   * Fades an organ in. Depth writing stays ON throughout: these are solid,
-   * closed meshes, and letting them blend in draw order instead of depth order
-   * makes the far side and interior show through the front for the length of
-   * the tween. A depth prepass keeps the result identical to the opaque pass —
-   * only the nearest surface is ever shaded.
-   */
-  private fade(organ: LoadedOrgan, to: number, duration: number) {
-    const materials = this.materials(organ);
-    const state = { value: to >= 1 ? 0 : 1 };
-    materials.forEach((material) => {
-      material.transparent = true;
-      material.opacity = state.value;
-      material.depthWrite = true;
-    });
-    this.setDepthPrepass(organ, true);
-    this.busy(duration + 0.1);
-    this.fadeTween = gsap.to(state, {
-      value: to,
-      duration,
-      ease: "power2.out",
-      onUpdate: () => {
-        materials.forEach((material) => (material.opacity = state.value));
-        this.dirty = true;
-      },
-      onComplete: () => {
-        if (to >= 1) {
-          materials.forEach((material) => {
-            material.transparent = false;
-            material.opacity = 1;
-            material.depthWrite = true;
-          });
-        }
-        this.setDepthPrepass(organ, false);
-        this.fadeTween = null;
-        this.dirty = true;
-      },
-    });
-  }
-
-  /**
-   * Lays down depth for the organ before it is shaded, so a partly transparent
-   * mesh still resolves to a single nearest surface per pixel. The proxy is
-   * parented to the mesh it mirrors, so it inherits the intro animation for
-   * free. Opaque, therefore drawn before anything transparent. Alive only while
-   * an organ fades; it costs one depth-only pass over ~120k triangles.
-   */
-  private setDepthPrepass(organ: LoadedOrgan, enabled: boolean) {
-    organ.meshes.forEach((mesh) => {
-      const existing = mesh.children.find((child) => child.name === DEPTH_PREPASS);
-      if (!enabled) {
-        existing?.removeFromParent();
-        return;
-      }
-      if (existing) return;
-      const proxy = new THREE.Mesh(mesh.geometry, this.depthMaterial);
-      proxy.name = DEPTH_PREPASS;
-      proxy.frustumCulled = mesh.frustumCulled;
-      mesh.add(proxy);
-    });
-  }
-
   // ---------------------------------------------------------------- loop
 
-  private animate = () => {
-    this.frame = requestAnimationFrame(this.animate);
-    if (!this.isVisible || !this.isPageVisible) return;
-
-    const delta = Math.min(this.clock.getDelta(), 0.05);
-    const now = performance.now();
-
-    this.applyAutoRotate(now);
-    if (this.controls.update(delta)) this.dirty = true;
-    if (this.assets.hasAnimation) {
+  private animate(now: number) {
+    if (!this.canRender()) {
+      this.frame = 0;
+      return;
+    }
+    const delta = this.lastFrame === null ? 1 / 60 : Math.min((now - this.lastFrame) / 1000, 0.05);
+    this.lastFrame = now;
+    this.controls.autoRotate = Boolean(this.organ && this.autoRotateWanted && !this.selectedId && now >= this.interactionUntil);
+    const cameraMoved = this.controls.update(delta);
+    const assetAnimating = !this.motionId && this.assets.hasAnimation;
+    if (assetAnimating) {
       this.assets.update(delta);
-      this.dirty = true;
     }
     if (this.hoverProbe) this.resolveHover();
-    if (!this.dirty && now >= this.busyUntil) return;
+    if (this.dirty || cameraMoved || assetAnimating) {
+      this.dirty = !this.hotspots.update(this.camera, delta, this.selectedId, this.hoveredId);
+      this.positionCallout();
+      this.renderer.render(this.scene, this.camera);
+    }
+    this.frame = 0;
+    if (this.dirty || cameraMoved || assetAnimating || this.controls.autoRotate) this.requestFrame();
+    else this.lastFrame = null;
+  }
 
-    if (!this.hotspots.update(this.camera, delta, this.selectedId, this.hoveredId)) this.dirty = true;
-    else this.dirty = false;
-    if (now < this.busyUntil) this.dirty = true;
-
-    this.positionCallout();
-    this.renderer.render(this.scene, this.camera);
-  };
-
-  private busy(seconds: number) {
-    this.busyUntil = Math.max(this.busyUntil, performance.now() + seconds * 1000);
+  private invalidate() {
     this.dirty = true;
+    this.requestFrame();
+  }
+
+  private canRender() {
+    return !this.disposed && this.isVisible && this.isPageVisible && !this.suspended;
+  }
+
+  private requestFrame() {
+    if (!this.frame && this.canRender()) this.frame = requestAnimationFrame(this.animate);
   }
 
   private tween(target: object, vars: gsap.TweenVars) {
-    this.busy((vars.duration as number) ?? 0.5);
-    return gsap.to(target, { ...vars, onUpdate: () => (this.dirty = true) });
+    return gsap.to(target, { ...vars, onUpdate: () => this.invalidate() });
   }
 
-  private applyAutoRotate(now: number) {
-    this.controls.autoRotate = this.autoRotateWanted && !this.selectedId && now >= this.interactionUntil;
+  private updateVisibility() {
+    if (this.canRender()) {
+      this.invalidate();
+    } else {
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+      this.lastFrame = null;
+    }
   }
 
   private onVisibilityChange = () => {
     this.isPageVisible = !document.hidden;
-    if (this.isPageVisible) {
-      this.clock.start();
-      this.dirty = true;
-    }
+    this.updateVisibility();
   };
+
+  setSuspended(suspended: boolean) {
+    if (suspended === this.suspended) return;
+    this.suspended = suspended;
+    this.updateVisibility();
+  }
 
   private resize() {
     this.width = Math.max(this.container.clientWidth, 1);
     this.height = Math.max(this.container.clientHeight, 1);
     this.camera.aspect = this.width / this.height;
+    if (this.motionId) this.camera.zoom = Math.min(1, this.camera.aspect / 1.12);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(this.width, this.height, false);
     this.hotspots.setPixelSize(DOT_PIXELS, this.height, CAMERA_FOV);
-    this.dirty = true;
+    this.invalidate();
   }
 
   // ---------------------------------------------------------------- input
 
   private onControlStart = () => {
     this.interactionUntil = performance.now() + 3000;
-    this.dirty = true;
+    this.controls.autoRotate = false;
+    clearTimeout(this.resumeRotationTimer);
+    if (this.autoRotateWanted) this.resumeRotationTimer = setTimeout(() => this.invalidate(), 3000);
+    this.invalidate();
   };
+
+  private onControlChange = () => this.invalidate();
 
   private onPointerDown = (event: PointerEvent) => {
     this.pointerId = event.pointerId;
@@ -457,8 +449,10 @@ export class AnatomyViewer {
       if (Math.hypot(event.clientX - this.pointerStart.x, event.clientY - this.pointerStart.y) > 5) this.dragged = true;
       return;
     }
-    this.hoverProbe = { x: event.offsetX, y: event.offsetY };
-    this.dirty = true;
+    if (this.hotspots.list.length) {
+      this.hoverProbe = { x: event.offsetX, y: event.offsetY };
+      this.requestFrame();
+    }
   };
 
   private onPointerUp = (event: PointerEvent) => {
@@ -473,7 +467,7 @@ export class AnatomyViewer {
       return;
     }
 
-    const marker = this.hotspots.pick(event.offsetX, event.offsetY, this.camera, this.width, this.height);
+    const marker = this.pickHotspot(event.offsetX, event.offsetY);
     if (this.quizMode) {
       // Every press counts as an answer, so no toggling and no sticky selection.
       if (marker) this.callbacks.onPick?.(marker.hotspot);
@@ -513,19 +507,18 @@ export class AnatomyViewer {
     this.quizMode = enabled;
     this.select(null);
     this.hotspots.clearFlash();
-    this.dirty = true;
+    this.invalidate();
   }
 
   setAuthoring(enabled: boolean) {
     this.authoring = enabled;
     this.renderer.domElement.style.cursor = enabled ? "crosshair" : "";
-    this.dirty = true;
   }
 
   /** Green/red ring on a dot after a quiz answer. */
   flash(id: string, correct: boolean) {
     this.hotspots.flash(id, correct);
-    this.busy(1.1);
+    this.invalidate();
   }
 
   private onPointerLeave = () => {
@@ -533,26 +526,31 @@ export class AnatomyViewer {
     this.hoverProbe = null;
     if (this.hoveredId) {
       this.hoveredId = null;
-      this.dirty = true;
+      this.renderer.domElement.style.cursor = this.authoring ? "crosshair" : "";
+      this.invalidate();
     }
   };
+
+  private pickHotspot(x: number, y: number) {
+    return this.hotspots.pick(x, y, this.camera, this.width, this.height);
+  }
 
   private resolveHover() {
     const probe = this.hoverProbe;
     this.hoverProbe = null;
     if (!probe) return;
-    const marker = this.hotspots.pick(probe.x, probe.y, this.camera, this.width, this.height);
+    const marker = this.pickHotspot(probe.x, probe.y);
     const id = marker?.hotspot.id ?? null;
     if (id === this.hoveredId) return;
     this.hoveredId = id;
-    this.renderer.domElement.style.cursor = id ? "pointer" : "";
+    this.renderer.domElement.style.cursor = this.authoring ? "crosshair" : id ? "pointer" : "";
     this.dirty = true;
   }
 
   private select(id: string | null) {
     if (this.selectedId === id) return;
     this.selectedId = id;
-    this.busy(0.4);
+    this.invalidate();
     const marker = this.hotspots.list.find((item) => item.hotspot.id === id);
     this.callbacks.onSelect(marker?.hotspot ?? null);
   }
@@ -566,7 +564,6 @@ export class AnatomyViewer {
   attachCallout(element: HTMLElement | null) {
     this.calloutEl = element;
     this.positionCallout();
-    this.dirty = true;
   }
 
   private positionCallout() {
@@ -582,10 +579,10 @@ export class AnatomyViewer {
     const pivot = this.organ?.pivot;
     if (event.key === "ArrowLeft" && pivot) pivot.rotation.y -= 0.08;
     if (event.key === "ArrowRight" && pivot) pivot.rotation.y += 0.08;
-    if (event.key === "+") this.camera.position.z = Math.max(4.8, this.camera.position.z - 0.35);
-    if (event.key === "-") this.camera.position.z = Math.min(12, this.camera.position.z + 0.35);
+    if (event.key === "+") this.zoom(-1);
+    if (event.key === "-") this.zoom(1);
     if (event.key === "Escape") this.select(null);
-    this.dirty = true;
+    this.invalidate();
   };
 
   // ---------------------------------------------------------------- tools
@@ -596,80 +593,60 @@ export class AnatomyViewer {
 
   setAutoRotate(enabled: boolean) {
     this.autoRotateWanted = enabled;
+    clearTimeout(this.resumeRotationTimer);
     if (enabled) this.interactionUntil = 0;
-    this.dirty = true;
+    this.invalidate();
   }
 
   reset() {
     this.select(null);
+    this.onControlStart();
+    gsap.killTweensOf(this.camera.position);
+    if (this.layers) this.toggleLayers();
     this.tween(this.camera.position, { ...HOME_CAMERA, duration: 0.8, ease: "power3.out" });
     this.tween(this.controls.target, { ...HOME_TARGET, duration: 0.8, ease: "power3.out" });
     if (this.organ) this.tween(this.organ.pivot.rotation, { x: 0.05, y: -0.28, z: 0, duration: 0.8, ease: "power3.out" });
   }
 
   zoom(direction: 1 | -1) {
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const distance = THREE.MathUtils.clamp(offset.length() + direction * 1.2, 4.8, 12);
+    const position = offset.setLength(distance).add(this.controls.target);
+    this.onControlStart();
+    gsap.killTweensOf(this.camera.position);
     this.tween(this.camera.position, {
-      z: THREE.MathUtils.clamp(this.camera.position.z + direction * 1.2, 4.8, 12),
+      x: position.x, y: position.y, z: position.z,
       duration: 0.5,
       ease: "power2.out",
     });
   }
 
-  toggleIsolate() {
-    this.isolated = !this.isolated;
-    const plinth = this.plinth.material as THREE.MeshStandardMaterial;
-    plinth.transparent = true;
-    this.tween(plinth, { opacity: this.isolated ? 0.15 : 1, duration: 0.45 });
-    this.tween(this.contactShadow.material, { opacity: this.isolated ? 0.08 : 0.55, duration: 0.45 });
-    return this.isolated;
-  }
-
-  toggleCrossSection() {
-    this.crossSection = !this.crossSection;
-    this.applyClipping(this.crossSection);
-    gsap.fromTo(
-      this.clipPlane,
-      { constant: -1.8 },
-      {
-        constant: this.crossSection ? 0 : -1.8,
-        duration: 0.85,
-        ease: "power2.inOut",
-        onUpdate: () => (this.dirty = true),
-      },
-    );
-    this.busy(0.95);
-    return this.crossSection;
-  }
-
-  private applyClipping(enabled: boolean) {
-    if (!this.organ) return;
-    const planes = enabled ? [this.clipPlane] : null;
-    [...this.materials(this.organ), this.depthMaterial].forEach((material) => {
-      material.clippingPlanes = planes;
-      material.needsUpdate = true;
-    });
-    this.dirty = true;
-  }
-
   toggleLayers() {
-    if (!this.organ) return false;
-    let enabled = false;
-    this.materials(this.organ).forEach((material) => {
-      if (material instanceof THREE.MeshStandardMaterial) {
-        material.wireframe = !material.wireframe;
-        enabled = material.wireframe;
-      }
-    });
-    this.dirty = true;
-    return enabled;
+    this.layers = !this.layers;
+    this.applyLayers();
+    return this.layers;
+  }
+
+  private applyLayers() {
+    if (!this.organ) return;
+    for (const material of this.materials(this.organ)) {
+      if (material instanceof THREE.MeshStandardMaterial) material.wireframe = this.layers;
+    }
+    this.invalidate();
   }
 
   dispose() {
+    if (this.disposed) return;
     this.disposed = true;
     this.loadRequest += 1;
     cancelAnimationFrame(this.frame);
+    clearTimeout(this.resumeRotationTimer);
+    this.outgoingTween?.kill();
+    this.intro?.kill();
     gsap.killTweensOf(this.camera.position);
+    gsap.killTweensOf([this.controls.target, this.organ?.pivot.rotation].filter(Boolean));
     this.controls.removeEventListener("start", this.onControlStart);
+    this.controls.removeEventListener("change", this.onControlChange);
     this.controls.dispose();
     this.resizeObserver.disconnect();
     this.intersectionObserver.disconnect();
@@ -683,11 +660,17 @@ export class AnatomyViewer {
     canvas.removeEventListener("keydown", this.onKeyDown);
 
     this.hotspots.dispose();
-    this.depthMaterial.dispose();
+    this.performance?.dispose();
     this.assets.dispose();
     this.scene.environment?.dispose();
     (this.contactShadow.material as THREE.MeshBasicMaterial).map?.dispose();
+    this.scene.traverse((child) => {
+      if (!(child instanceof THREE.Mesh || child instanceof THREE.Points)) return;
+      child.geometry.dispose();
+      for (const material of Array.isArray(child.material) ? child.material : [child.material]) material.dispose();
+    });
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
     canvas.remove();
   }
 }

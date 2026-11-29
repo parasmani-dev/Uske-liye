@@ -1,20 +1,4 @@
-/**
- * Checks the locale dictionaries for the classes of drift TypeScript cannot see.
- *
- * The `UiDictionary` / `OrganContent` types already force every locale to carry
- * every field, so missing keys fail the build. What they do NOT catch:
- *
- *   1. hotspot keys — typed as `Record<string, …>`, so a missing or misspelled
- *      structure silently falls back to the Latin TA term at runtime;
- *   2. placeholder drift — a `{organ}` present in English but dropped in a
- *      translation renders a literal, broken sentence;
- *   3. strings left identical to English after a copy-paste.
- *
- * (1) and (2) are errors. (3) is reported for review, because plenty of
- * anatomical terms are legitimately identical across languages.
- *
- * Run: npm run i18n:audit
- */
+/** Checks translated string paths, placeholders, and catalog hotspot IDs. */
 import { organStructures } from "../app/lib/anatomy-data.ts";
 import { locales } from "../app/i18n/config.ts";
 
@@ -31,7 +15,6 @@ function* strings(node, path = []) {
   for (const [key, value] of Object.entries(node)) {
     const next = [...path, key];
     if (typeof value === "string") yield [next.join("."), value];
-    else if (Array.isArray(value)) value.forEach((item, i) => { if (typeof item === "string") return void (0); });
     else if (value && typeof value === "object") yield* strings(value, next);
   }
 }
@@ -39,6 +22,8 @@ function* strings(node, path = []) {
 const load = async (locale) => ({
   ui: (await import(`../app/i18n/ui/${locale}.ts`)).ui,
   organs: (await import(`../app/i18n/organs/${locale}.ts`)).organs,
+  lessons: (await import(`../app/i18n/lessons/${locale}.ts`)).lessons,
+  systems: (await import(`../app/i18n/systems/${locale}.ts`)).systems,
 });
 
 const base = await load("en");
@@ -49,52 +34,55 @@ const taByKey = Object.fromEntries(
   organStructures.flatMap((organ) => organ.hotspots.map((h) => [`${organ.id}.${h.id}`, h.ta])),
 );
 
+const sourceStrings = new Map(strings(base));
 let errors = 0;
 let warnings = 0;
 const rows = [];
 
 for (const { code } of locales) {
   const dict = await load(code);
+  const actual = new Map(strings(dict));
   const issues = [];
   let identical = 0;
-  let total = 0;
 
-  // 1. hotspot key parity
   for (const organ of organStructures) {
-    const got = Object.keys(dict.organs[organ.id].hotspots).sort();
-    const want = expectedHotspots[organ.id];
-    const missing = want.filter((id) => !got.includes(id));
-    const extra = got.filter((id) => !want.includes(id));
-    for (const id of missing) issues.push(red(`missing hotspot  ${organ.id}.${id}  ${dim(`(${taByKey[`${organ.id}.${id}`]})`)}`));
-    for (const id of extra) issues.push(red(`unknown hotspot  ${organ.id}.${id}`));
-    errors += missing.length + extra.length;
-  }
-
-  // 2. placeholder parity + 3. untranslated detection, over the UI dictionary
-  for (const [path, english] of strings(base.ui)) {
-    const translated = path.split(".").reduce((node, key) => node?.[key], dict.ui);
-    total += 1;
-    if (typeof translated !== "string") continue;
-    if (placeholders(english) !== placeholders(translated)) {
-      issues.push(red(`placeholder drift ui.${path}  ${dim(`en:[${placeholders(english) || "—"}] ${code}:[${placeholders(translated) || "—"}]`)}`));
-      errors += 1;
+    const hotspotCopy = dict.organs[organ.id]?.hotspots ?? {};
+    const lessonStructures = dict.lessons[organ.id]?.structures ?? {};
+    const actualIds = Object.keys(hotspotCopy);
+    const expectedIds = expectedHotspots[organ.id];
+    for (const id of expectedIds) {
+      if (!actualIds.includes(id)) issues.push(`missing hotspot ${organ.id}.${id} (${taByKey[`${organ.id}.${id}`]})`);
+      if (!lessonStructures[id]?.trim()) issues.push(`missing lesson structure ${organ.id}.${id}`);
     }
-    if (code !== "en" && translated === english) identical += 1;
-  }
-
-  // untranslated prose in the organ dictionary (hotspot labels excluded — those
-  // are frequently identical by design, e.g. "Aorta")
-  for (const organ of organStructures) {
-    for (const [field, english] of Object.entries(base.organs[organ.id])) {
-      if (typeof english !== "string") continue;
-      total += 1;
-      const translated = dict.organs[organ.id][field];
-      if (code !== "en" && translated === english) identical += 1;
+    for (const id of actualIds) {
+      if (!expectedIds.includes(id)) issues.push(`unknown hotspot ${organ.id}.${id}`);
+    }
+    for (const id of Object.keys(lessonStructures)) {
+      if (!expectedIds.includes(id)) issues.push(`unknown lesson structure ${organ.id}.${id}`);
+    }
+    for (const field of ["label", "detail"]) {
+      const values = Object.values(hotspotCopy).map((point) => point[field]?.trim().normalize().toLocaleLowerCase(code));
+      if (new Set(values).size < values.length) issues.push(`repeated quiz ${field} in ${organ.id}`);
     }
   }
 
+  for (const [path, english] of sourceStrings) {
+    const translated = actual.get(path);
+    if (!translated?.trim()) {
+      issues.push(`missing or empty string ${path}`);
+    } else if (placeholders(english) !== placeholders(translated)) {
+      issues.push(`placeholder drift ${path}`);
+    } else if (code !== "en" && translated === english && !path.includes(".hotspots.")) {
+      identical += 1;
+    }
+  }
+  for (const path of actual.keys()) {
+    if (!sourceStrings.has(path)) issues.push(`unexpected string ${path}`);
+  }
+
+  errors += issues.length;
   warnings += identical;
-  rows.push({ code, total, identical, issues });
+  rows.push({ code, total: actual.size, identical, issues });
 }
 
 console.log(`\n  locale   strings   same-as-en   status`);

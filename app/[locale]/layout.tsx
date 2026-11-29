@@ -4,6 +4,8 @@ import { getLocale, isLocale, localeCodes, locales } from "../i18n/config";
 import { fontClassName } from "../i18n/fonts";
 import { getDictionary } from "../i18n/dictionaries";
 import "../globals.css";
+import "../atlas-dialogs.css";
+import "../atlas-pickers.css";
 
 export function generateStaticParams() {
   return localeCodes.map((locale) => ({ locale }));
@@ -28,13 +30,13 @@ export async function generateMetadata({
   if (!isLocale(locale)) return {};
   const config = getLocale(locale);
   const { ui } = await getDictionary(locale);
-  const image = { url: "/og.jpg", width: 1200, height: 675, alt: ui.meta.imageAlt };
+  const image = { url: "/anatomy4u-og.png", width: 1672, height: 941, alt: ui.meta.imageAlt };
 
   return {
     metadataBase: new URL(siteUrl),
     title: ui.meta.title,
     description: ui.meta.description,
-    applicationName: "Anatomy Atelier",
+    applicationName: "Anatomy4U",
     alternates: {
       canonical: `/${locale}`,
       // Lets search engines serve the right language and offer the rest.
@@ -43,18 +45,9 @@ export async function generateMetadata({
         "x-default": "/en",
       },
     },
-    icons: {
-      icon: [
-        { url: "/favicon.svg", type: "image/svg+xml" },
-        { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
-        { url: "/icon-512.png", sizes: "512x512", type: "image/png" },
-      ],
-      shortcut: "/favicon.svg",
-      apple: { url: "/apple-touch-icon.png", sizes: "180x180" },
-    },
     openGraph: {
       type: "website",
-      siteName: "Anatomy Atelier",
+      siteName: "Anatomy4U",
       locale: config.intl,
       alternateLocale: locales.filter((entry) => entry.code !== locale).map((entry) => entry.intl),
       title: ui.meta.ogTitle,
@@ -82,6 +75,12 @@ export default async function LocaleLayout({
 
   return (
     <html lang={config.code} dir={config.dir}>
+      <head>
+        <link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png" />
+        <link rel="icon" href="/icon-512.png" sizes="512x512" type="image/png" />
+        <link rel="icon" href="/favicon.svg" sizes="any" type="image/svg+xml" />
+        <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+      </head>
       <body className={fontClassName(config.script)}>{children}</body>
     </html>
   );

@@ -17,10 +17,51 @@ export type LoadedOrgan = {
   mixer: THREE.AnimationMixer | null;
 };
 
+type PendingOrgan = {
+  url: string;
+  controller: AbortController;
+  promise: Promise<LoadedOrgan>;
+  onProgress?: (progress: number) => void;
+};
+
+async function downloadModel(url: string, signal: AbortSignal, onProgress: (progress: number) => void) {
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error(`Model request failed (${response.status})`);
+  const total = Number(response.headers.get("Content-Length"));
+  if (!response.body || !total || response.headers.has("Content-Encoding")) return response.arrayBuffer();
+
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  let lastPercent = 0;
+  const reader = response.body.getReader();
+  try {
+    while (true) {
+      const { done, value: chunk } = await reader.read();
+      if (done) break;
+      chunks.push(chunk);
+      length += chunk.length;
+      const percent = Math.min(99, Math.floor(length * 100 / total));
+      if (percent !== lastPercent) onProgress(percent / 100);
+      lastPercent = percent;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const buffer = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    buffer.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return buffer.buffer;
+}
+
 export class AnatomyAssetManager {
   private loader: GLTFLoader;
   private cache = new Map<string, LoadedOrgan>();
-  private inflight = new Map<string, Promise<LoadedOrgan>>();
+  private pending: PendingOrgan | null = null;
+  private requestedUrl: string | null = null;
+  private disposed = false;
   private current: LoadedOrgan | null = null;
   private maxAnisotropy: number;
 
@@ -35,42 +76,53 @@ export class AnatomyAssetManager {
     return Boolean(this.current?.mixer);
   }
 
-  /** Warms the HTTP cache so switching organs feels instant. */
-  prefetch(url: string) {
-    if (this.cache.has(url) || this.inflight.has(url)) return;
-    void fetch(url, { priority: "low" } as RequestInit).catch(() => {});
-  }
-
   async load(url: string, onProgress?: (progress: number) => void): Promise<LoadedOrgan> {
+    if (this.disposed) throw new Error("Model loader is disposed");
+    this.requestedUrl = url;
+    if (this.pending?.url === url) {
+      this.pending.onProgress = onProgress;
+      return this.pending.promise;
+    }
+    this.pending?.controller.abort();
+    this.pending = null;
     const cached = this.cache.get(url);
     if (cached) {
       this.cache.delete(url);
       this.cache.set(url, cached);
       this.resetMaterials(cached);
       onProgress?.(1);
-      this.current = cached;
       return cached;
     }
 
-    const pending = this.inflight.get(url) ?? this.parse(url, onProgress);
-    this.inflight.set(url, pending);
-    try {
-      const organ = await pending;
+    const controller = new AbortController();
+    const promise = Promise.resolve().then(() => this.parse(url, controller.signal, (value) => {
+      pending.onProgress?.(value);
+    })).then((organ) => {
+      if (this.disposed || controller.signal.aborted) {
+        this.destroy(organ);
+        if (this.disposed) throw new Error("Model loader is disposed");
+        controller.signal.throwIfAborted();
+      }
       this.cache.set(url, organ);
       this.evict();
-      this.current = organ;
       return organ;
-    } finally {
-      this.inflight.delete(url);
-    }
+    }).finally(() => {
+      if (this.pending === pending) this.pending = null;
+    });
+    const pending = this.pending = { url, controller, promise, onProgress };
+    return promise;
   }
 
-  private async parse(url: string, onProgress?: (progress: number) => void): Promise<LoadedOrgan> {
-    const gltf = await this.loader.loadAsync(url, (event) => {
-      if (event.total > 0) onProgress?.(event.loaded / event.total);
-    });
+  private async parse(url: string, signal: AbortSignal, onProgress: (progress: number) => void): Promise<LoadedOrgan> {
+    const bytes = await downloadModel(url, signal, onProgress);
+    signal.throwIfAborted();
+    const gltf = await this.loader.parseAsync(bytes, THREE.LoaderUtils.extractUrlBase(url));
 
     const model = gltf.scene;
+    if (signal.aborted) {
+      disposeObject(model);
+      signal.throwIfAborted();
+    }
     const box = new THREE.Box3().setFromObject(model);
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
@@ -154,7 +206,7 @@ export class AnatomyAssetManager {
     return { url, pivot, meshes, mixer };
   }
 
-  /** Undoes viewer tools (wireframe, clipping, fade) before a cached organ returns. */
+  /** Restores the surface material before a cached organ returns. */
   private resetMaterials(organ: LoadedOrgan) {
     organ.pivot.rotation.set(0.05, -0.28, 0);
     organ.pivot.position.set(0, 0, 0);
@@ -163,8 +215,6 @@ export class AnatomyAssetManager {
         material.transparent = false;
         material.opacity = 1;
         material.depthWrite = true;
-        material.clippingPlanes = null;
-        material.clipShadows = false;
         if (material instanceof THREE.MeshStandardMaterial) material.wireframe = false;
         material.needsUpdate = true;
       });
@@ -176,19 +226,22 @@ export class AnatomyAssetManager {
     materials.forEach(fn);
   }
 
+  activate(organ: LoadedOrgan) {
+    this.current = organ;
+  }
+
   private evict() {
     while (this.cache.size > CACHE_LIMIT) {
-      const oldest = this.cache.keys().next().value as string | undefined;
+      const oldest = [...this.cache].find(([url, organ]) => url !== this.requestedUrl && organ !== this.current);
       if (!oldest) return;
-      const organ = this.cache.get(oldest);
-      this.cache.delete(oldest);
-      if (organ && organ !== this.current) this.destroy(organ);
+      this.cache.delete(oldest[0]);
+      this.destroy(oldest[1]);
     }
   }
 
   private destroy(organ: LoadedOrgan) {
     organ.mixer?.stopAllAction();
-    organ.mixer?.uncacheRoot(organ.pivot);
+    organ.mixer?.uncacheRoot(organ.mixer.getRoot());
     organ.pivot.removeFromParent();
     disposeObject(organ.pivot);
   }
@@ -206,7 +259,10 @@ export class AnatomyAssetManager {
   }
 
   dispose() {
+    this.disposed = true;
     this.release();
+    this.pending?.controller.abort();
+    this.pending = null;
     this.cache.forEach((organ) => this.destroy(organ));
     this.cache.clear();
   }

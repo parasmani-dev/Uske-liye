@@ -30,7 +30,14 @@ await mkdir(OUT, { recursive: true });
 for (const { code } of locales) {
   const ui = (await import(`../app/i18n/ui/${code}.ts`)).ui;
   const organs = (await import(`../app/i18n/organs/${code}.ts`)).organs;
-  const flat = { ...flatten(ui, ["ui"]), ...flatten(organs, ["organs"]) };
+  const lessons = (await import(`../app/i18n/lessons/${code}.ts`)).lessons;
+  const systems = (await import(`../app/i18n/systems/${code}.ts`)).systems;
+  const flat = {
+    ...flatten(ui, ["ui"]),
+    ...flatten(organs, ["organs"]),
+    ...flatten(lessons, ["lessons"]),
+    ...flatten(systems, ["systems"]),
+  };
   await writeFile(new URL(`${code}.json`, OUT), JSON.stringify(flat, null, 2) + "\n");
   console.log(`  ${code}.json  ${Object.keys(flat).length} keys`);
 }

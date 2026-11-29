@@ -1,98 +1,38 @@
-# vinext-starter
+# Anatomy4U
 
-A clean full-stack starter running on
-[vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and
-Drizzle support.
+An interactive anatomy atlas with nine 3D specimens, labeling quizzes, and content in English and Hindi.
 
-## Prerequisites
+## Local development
 
-- Node.js `>=22.13.0`
+Use Node.js 22.13 or later.
 
-## Quick Start
-
-```bash
-npm install
+```sh
+npm ci
 npm run dev
-npm run build
+npm test
+npm run lint
+npm run i18n:audit
 ```
 
-This starter does not use `wrangler.jsonc`.
+The root URL redirects to the English landing page at `/en`. The Hindi landing page is at `/hi`. The organ viewer lives at `/en/explore` and `/hi/explore`. The shared organ catalog defines the models, comparison pairs, and hotspot locations.
 
-## Included Shape
+The test command builds with Vinext and runs the server-rendering and viewer regression tests. Use the Next.js build command for the Vercel target. Vinext uses the cached fonts when available.
 
-- edit site code under `app/`
-- `.openai/hosting.json` declares optional Sites D1 and R2 bindings
-- `vite.config.ts` simulates declared bindings for local development
-- `db/schema.ts` starts intentionally empty
-- `examples/d1/` contains an optional D1 example surface
-- `drizzle.config.ts` supports local migration generation when needed
+## Anatomy references
 
-## Workspace Auth Headers
+The separate Body Atlas at `/en/body` and `/hi/body` uses all 2,234 meshes from the India-built ImliStack Body Atlas 3D. The adult male geometry originates from BodyParts3D © The Database Center for Life Science, Japan. Anatomy4U repacks the reference into six layers that load as needed, applies its materials, and fits its textured lung specimen into the chest. The nine linked organ viewers use the existing detailed specimens. [Pinned upstream attribution](https://raw.githubusercontent.com/ImliStack/Body-Atlas-3D/b0e04f6e058c767d51c1529369b7545315c5c6bd/public/ATTRIBUTION.md) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
-OpenAI workspace sites can read the current user's email from
-`oai-authenticated-user-email`.
+To reproduce the packs, stage the pinned release's `public/models/atlas.json` and `body-*.bin.gz` files, plus the GitHub commit response as `revision.json`, in one directory. Run `node scripts/import-body-atlas.mjs <directory>`.
 
-SIWC-authenticated workspace sites may also receive
-`oai-authenticated-user-full-name` when the user's SIWC profile has a non-empty
-`name` claim. The full-name value is percent-encoded UTF-8 and is accompanied by
-`oai-authenticated-user-full-name-encoding: percent-encoded-utf-8`.
+The atlas uses approximate adult measurements and educational illustrations. Labels in the spatial quizzes refer to landmarks that can be seen on the shipped models.
 
-Treat the full name as optional and fall back to email when it is absent:
+- Heart and lungs. [Heart anatomy](https://openstax.org/books/anatomy-and-physiology-2e/pages/19-1-heart-anatomy) · [Cardiac electrical activity](https://openstax.org/books/anatomy-and-physiology-2e/pages/19-2-cardiac-muscle-and-electrical-activity) · [Lung anatomy](https://openstax.org/books/anatomy-and-physiology-2e/pages/22-2-the-lungs)
+- Brain and eye. [Cerebral metabolism](https://www.ncbi.nlm.nih.gov/books/NBK551718/) · [National Eye Institute](https://www.nei.nih.gov/eye-health-information/healthy-vision/how-eyes-work) · [Corneal oxygenation](https://www.ncbi.nlm.nih.gov/books/NBK234101/) · [Bony orbit](https://openstax.org/books/anatomy-and-physiology-2e/pages/7-2-the-skull)
+- Liver, intestine, and pancreas. [Accessory digestive organs](https://openstax.org/books/anatomy-and-physiology-2e/pages/23-6-accessory-organs-in-digestion-the-liver-pancreas-and-gallbladder) · [Small and large intestines](https://openstax.org/books/anatomy-and-physiology-2e/pages/23-5-the-small-and-large-intestines)
+- Kidneys and skin. [Kidney anatomy](https://openstax.org/books/anatomy-and-physiology-2e/pages/25-3-gross-anatomy-of-the-kidney) · [Urine formation](https://openstax.org/books/anatomy-and-physiology-2e/pages/25-5-physiology-of-urine-formation) · [Skin layers](https://openstax.org/books/anatomy-and-physiology-2e/pages/5-1-layers-of-the-skin) · [Reference adult tissue masses](https://journals.sagepub.com/doi/10.1177/0146645319893605)
 
-```tsx
-import { headers } from "next/headers";
+## Optional Cloudflare bindings
 
-export default async function Home() {
-  const requestHeaders = await headers();
-  const email = requestHeaders.get("oai-authenticated-user-email");
-  const encodedFullName = requestHeaders.get("oai-authenticated-user-full-name");
-  const fullName =
-    encodedFullName &&
-    requestHeaders.get("oai-authenticated-user-full-name-encoding") ===
-      "percent-encoded-utf-8"
-      ? decodeURIComponent(encodedFullName)
-      : null;
+The hosting manifest declares optional D1 and R2 bindings. The database schema starts empty, and the example folder contains an opt-in Notes route and schema. Use `npm run db:generate` after adding tables to the active schema.
 
-  const displayName = fullName ?? email;
-  // ...
-}
-```
-
-## Optional Dispatch-Owned ChatGPT Sign-In
-
-Import the ready-to-use helpers from `app/chatgpt-auth.ts` when the site needs
-optional or required ChatGPT sign-in:
-
-- Use `getChatGPTUser()` for optional signed-in UI.
-- Use `requireChatGPTUser(returnTo)` for server-rendered pages that should send
-  anonymous visitors through Sign in with ChatGPT.
-- Use `chatGPTSignInPath(returnTo)` and `chatGPTSignOutPath(returnTo)` for
-  browser links or actions.
-- Pass a same-origin relative `returnTo` path for the destination after sign-in
-  or sign-out. The helper validates and safely encodes it.
-- Mark protected pages with `export const dynamic = "force-dynamic"` because
-  they depend on per-request identity headers.
-
-Dispatch owns `/signin-with-chatgpt`, `/signout-with-chatgpt`, `/callback`, the
-OAuth cookies, and identity header injection. Do not implement app routes for
-those reserved paths. Routes that do not import and call the helper remain
-anonymous-compatible.
-
-SIWC establishes identity only; it does not prove workspace membership. Use the
-Sites hosting platform's access policy controls for workspace-wide restrictions,
-or enforce explicit server-side membership or allowlist checks.
-
-Use SIWC for account pages, user-specific dashboards, saved records, and write
-actions tied to the current ChatGPT user. Leave public content anonymous.
-
-## Useful Commands
-
-- `npm run dev`: start local development
-- `npm run build`: verify the vinext build output
-- `npm test`: build the starter and verify its rendered loading skeleton
-- `npm run db:generate`: generate Drizzle migrations after schema changes
-
-## Learn More
-
-- [vinext Documentation](https://github.com/cloudflare/vinext)
-- [Drizzle D1 Guide](https://orm.drizzle.team/docs/get-started/d1-new)
+The optional ChatGPT sign-in helpers read identity headers injected by the hosting platform. Mark pages that require per-request identity as dynamic. Use the hosting platform’s access policy for workspace membership.
