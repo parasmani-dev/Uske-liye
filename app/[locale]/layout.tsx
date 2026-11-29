@@ -1,7 +1,10 @@
+import "@fontsource-variable/cormorant-garamond";
+import "@fontsource-variable/dm-sans";
+import "@fontsource-variable/noto-sans-devanagari";
+import "@fontsource-variable/noto-serif-devanagari";
 import type { Metadata, Viewport } from "next";
 import { notFound } from "next/navigation";
 import { getLocale, isLocale, localeCodes, locales } from "../i18n/config";
-import { fontClassName } from "../i18n/fonts";
 import { getDictionary } from "../i18n/dictionaries";
 import "../globals.css";
 import "../atlas-dialogs.css";
@@ -81,7 +84,7 @@ export default async function LocaleLayout({
         <link rel="icon" href="/favicon.svg" sizes="any" type="image/svg+xml" />
         <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
       </head>
-      <body className={fontClassName(config.script)}>{children}</body>
+      <body>{children}</body>
     </html>
   );
 }

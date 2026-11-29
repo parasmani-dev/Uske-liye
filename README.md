@@ -42,7 +42,7 @@ The examples use English. Replace `/en` with `/hi` to open the equivalent page i
 
 The project uses React, TypeScript, Next.js App Router conventions, and Three.js. Vinext runs local development and the production build used by the test suite.
 
-The Next.js build downloads its fonts through Google Fonts. Run that build with network access.
+The English and Hindi fonts are bundled as local assets from the pinned Fontsource packages.
 
 | Command | Purpose |
 | --- | --- |

@@ -1,6 +1,8 @@
 @import "tailwindcss";
 
 :root {
+  --font-serif: "Cormorant Garamond Variable", Georgia;
+  --font-sans: "DM Sans Variable", system-ui;
   --ink: #302725;
   --muted: #6d6059;
   --canvas: #f7efe5;
@@ -15,6 +17,11 @@
   --sage: #769d74;
   --shadow: 0 1px 2px #5132260b, 0 14px 36px #56392c0e;
   --shadow-raised: 0 3px 8px #5132260e, 0 13px 25px #56392c17;
+}
+
+html:lang(hi) {
+  --font-serif: "Noto Serif Devanagari Variable", Georgia;
+  --font-sans: "Noto Sans Devanagari Variable", system-ui;
 }
 
 * { box-sizing: border-box; }

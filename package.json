@@ -17,6 +17,10 @@
     "i18n:export": "tsx scripts/i18n-export.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/cormorant-garamond": "5.3.0",
+    "@fontsource-variable/dm-sans": "5.3.0",
+    "@fontsource-variable/noto-sans-devanagari": "5.3.0",
+    "@fontsource-variable/noto-serif-devanagari": "5.3.0",
     "drizzle-orm": "0.45.2",
     "gsap": "^3.15.0",
     "lucide-react": "^1.28.0",
